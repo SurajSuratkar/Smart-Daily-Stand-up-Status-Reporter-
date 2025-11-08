@@ -27,9 +27,8 @@ This project demonstrates **AI automation**, **NLP summarization**, **risk detec
 
 ---
 
-## 🏗️ Architecture
+ 🏗️ Architecture
 
-```text
 User submits standup (API/Slack) 
         ↓
 FastAPI stores update in database
@@ -39,3 +38,33 @@ Groq LLaMA model summarizes all standups
 Risk detection agent flags issues
         ↓
 Slack message auto-sent (individual or full summary)
+
+
+
+Installation & Setup
+1️⃣ Clone the Repository
+git clone https://github.com/<your-username>/smart-daily-standup-reporter.git
+cd smart-daily-standup-reporter
+
+2️⃣ Create a Virtual Environment
+python -m venv venv
+source venv/bin/activate  # on macOS/Linux
+venv\Scripts\activate     # on Windows
+
+3️⃣ Install Dependencies
+pip install -r requirements.txt
+
+4️⃣ Create an Environment File
+
+Make a .env file in the project root:
+
+GROQ_API_KEY=your_groq_api_key_here
+SLACK_WEBHOOK_URL=https://hooks.slack.com/services/XXXX/YYYY/ZZZZ
+
+
+Or copy the example:
+
+cp .env.example .env
+
+5️⃣ Start the Server
+uvicorn main:app --reload

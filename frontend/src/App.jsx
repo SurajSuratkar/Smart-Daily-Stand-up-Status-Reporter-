@@ -14,11 +14,19 @@ function App() {
   const [dashboard, setDashboard] = useState(null);
   const [report, setReport] = useState(null);
   const [risks, setRisks] = useState([]);
+  const [selectedDate, setSelectedDate] = useState(() => {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  });
+  const [employeeFilter, setEmployeeFilter] = useState("all");
   const [form, setForm] = useState({ user_name: "", yesterday: "", today: "", blockers: "" });
 
   const team = useMemo(() => teams.find((item) => String(item.id) === teamId), [teams, teamId]);
   const updates = dashboard?.updates || [];
-  const blockers = updates.filter((item) => item.blockers && !["none", "n/a", "no blockers"].includes(item.blockers.trim().toLowerCase())).length;
+  const filteredUpdates = employeeFilter === "all" ? updates : updates.filter((item) => item.user === employeeFilter);
+  const noBlockerValues = new Set(["", "none", "no", "nope", "n/a", "na", "no blockers", "nil", "not applicable"]);
+  const hasBlocker = (value) => !noBlockerValues.has(String(value || "").trim().toLowerCase());
+  const blockers = updates.filter((item) => hasBlocker(item.blockers)).length;
 
   const loadTeams = useCallback(async () => {
     try {
@@ -39,7 +47,11 @@ function App() {
     setLoading(true);
     setNotice(null);
     try {
-      const results = await Promise.all([api.getDashboard(teamId), api.getReport(teamId), api.getRisks(teamId)]);
+      const results = await Promise.all([
+        api.getDashboard(teamId, selectedDate),
+        api.getReport(teamId, selectedDate),
+        api.getRisks(teamId, selectedDate),
+      ]);
       setDashboard(results[0]);
       setReport(results[1]);
       setRisks(results[2].risks || []);
@@ -48,7 +60,7 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, [teamId]);
+  }, [teamId, selectedDate]);
 
   useEffect(() => {
     if (view === "manager" && teamId) loadDashboard();
@@ -102,7 +114,7 @@ function App() {
 
           <section className="team-bar">
             <div><small>CURRENT TEAM</small><b>{team?.name || (teams.length ? "Choose a team" : "No team found")}</b></div>
-            <label>Team <select value={teamId} onChange={(event) => setTeamId(event.target.value)} disabled={!teams.length}>
+            <label>Team <select value={teamId} onChange={(event) => { setTeamId(event.target.value); setEmployeeFilter("all"); }} disabled={!teams.length}>
               {teams.length === 0 && <option value="">No teams available</option>}
               {teams.map((item) => <option key={item.id} value={item.id}>{item.name} · #{item.id}</option>)}
             </select></label>
@@ -124,21 +136,29 @@ function App() {
             </div>
           ) : (
             <div className="manager-grid">
+              <section className="history-toolbar panel">
+                <label>Report date <input type="date" value={selectedDate} max={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)} onChange={(event) => { setSelectedDate(event.target.value); setEmployeeFilter("all"); }} /></label>
+                <label>Employee <select value={employeeFilter} onChange={(event) => setEmployeeFilter(event.target.value)}>
+                  <option value="all">All employees</option>
+                  {[...new Set(updates.map((item) => item.user))].sort().map((name) => <option key={name} value={name}>{name}</option>)}
+                </select></label>
+                <span className="history-hint">Viewing {selectedDate === dashboard?.date ? "selected day" : "historical report"}</span>
+              </section>
               <div className="stats">
-                <Stat label="Updates received" value={loading ? "—" : updates.length} note="Today's submissions"/>
+                <Stat label="Updates received" value={loading ? "—" : updates.length} note={selectedDate === dashboard?.date ? "Selected day's submissions" : "Historical submissions"}/>
                 <Stat label="No blockers" value={loading ? "—" : Math.max(updates.length - blockers, 0)} note="Clear progress"/>
                 <Stat label="Reported blockers" value={loading ? "—" : blockers} note="Need attention" alert={blockers > 0}/>
                 <Stat label="Risks detected" value={loading ? "—" : risks.length} note="Automated checks" alert={risks.length > 0}/>
               </div>
               <section className="panel">
                 <div className="panel-title"><div><small>AI TEAM BRIEFING</small><h2>Daily summary</h2></div><span className="live-tag">● TODAY</span></div>
-                <p className="summary">{report?.report || dashboard?.summary || (loading ? "Loading today's summary…" : "No summary available yet.")}</p>
+                <div className="summary">{loading ? "Loading report…" : renderMarkdown(report?.report || dashboard?.summary || "No summary available yet.")}</div>
               </section>
               <section className="panel">
                 <div className="panel-title"><div><small>TEAM ACTIVITY</small><h2>Stand-up updates</h2></div><span className="tag">{updates.length} updates</span></div>
-                {loading ? <div className="empty">Loading team updates…</div> : updates.length === 0 ? <div className="empty"><b>No updates submitted yet</b><span>Employee submissions will appear here.</span></div> : updates.map((item, index) => {
-                  const hasBlocker = item.blockers && !["none", "n/a", "no blockers"].includes(item.blockers.trim().toLowerCase());
-                  return <article className="update" key={item.user + index}><div className="person">{(item.user || "?").slice(0, 1).toUpperCase()}</div><div className="update-body"><div className="update-head"><b>{item.user}</b><time>{item.created_at ? new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Today"}</time></div><div className="update-columns"><div><small>YESTERDAY</small><p>{item.yesterday}</p></div><div><small>TODAY</small><p>{item.today}</p></div></div><div className={hasBlocker ? "blocker has" : "blocker"}>{hasBlocker ? "⚠ " + item.blockers : "✓ No blockers reported"}</div></div></article>;
+                {loading ? <div className="empty">Loading team updates…</div> : filteredUpdates.length === 0 ? <div className="empty"><b>{updates.length ? "No updates for this employee" : "No updates submitted on this date"}</b><span>Try another date or choose all employees.</span></div> : filteredUpdates.map((item, index) => {
+                  const blockerReported = hasBlocker(item.blockers);
+                  return <article className="update" key={item.user + index}><div className="person">{(item.user || "?").slice(0, 1).toUpperCase()}</div><div className="update-body"><div className="update-head"><b>{item.user}</b><time>{item.created_at ? new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Today"}</time></div><div className="update-columns"><div><small>YESTERDAY</small><p>{item.yesterday}</p></div><div><small>TODAY</small><p>{item.today}</p></div></div><div className={hasBlocker ? "blocker has" : "blocker"}>{blockerReported ? "⚠ " + item.blockers : "✓ No blockers reported"}</div></div></article>;
                 })}
               </section>
               <section className="panel">
@@ -152,6 +172,21 @@ function App() {
       </main>
     </div>
   );
+}
+
+function renderMarkdown(markdown) {
+  const inline = (text) => text.split(/(\*\*[^*]+\*\*)/g).map((part, index) =>
+    part.startsWith("**") && part.endsWith("**")
+      ? <strong key={index}>{part.slice(2, -2)}</strong>
+      : part
+  );
+  return String(markdown).split("\n").map((line, index) => {
+    const trimmed = line.trim();
+    if (!trimmed) return <div className="summary-space" key={index} />;
+    if (/^[-*]\s+/.test(trimmed)) return <div className="summary-list-item" key={index}>• {inline(trimmed.replace(/^[-*]\s+/, ""))}</div>;
+    if (/^#{1,3}\s+/.test(trimmed)) return <h3 className="summary-heading" key={index}>{inline(trimmed.replace(/^#{1,3}\s+/, ""))}</h3>;
+    return <p className="summary-line" key={index}>{inline(trimmed)}</p>;
+  });
 }
 
 function Stat({ label, value, note, alert }) {

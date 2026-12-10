@@ -172,7 +172,9 @@ def create_team(team: Team):
     if db.teams.find_one({"id": payload["id"]}):
         raise HTTPException(status_code=409, detail="Team ID already exists")
     db.teams.insert_one(payload)
-    return payload
+    # PyMongo adds an internal ObjectId to the inserted dictionary.
+    # Strip it before returning JSON to FastAPI.
+    return document_to_dict(payload)
 
 
 @app.get("/teams")
@@ -189,13 +191,15 @@ def submit_standup(standup: Standup):
     payload = model_payload(standup)
     payload["id"] = standup.id if standup.id is not None else next_sequence("standup_id")
     db.standups.insert_one(payload)
+    # Do not expose MongoDB's internal ObjectId in the API response.
+    response_payload = document_to_dict(payload)
 
     try:
         send_slack_report(team_id=standup.team_id, user_name=standup.user_name)
     except Exception as exc:
         print(f"Slack auto-update failed for {standup.user_name}: {exc}")
 
-    return {"message": "Stand-up submitted successfully", "standup": payload}
+    return {"message": "Stand-up submitted successfully", "standup": response_payload}
 
 
 @app.get("/standup")

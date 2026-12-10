@@ -1,7 +1,8 @@
-// In development, route API calls through Vite's proxy. This avoids
-// browser CORS issues between localhost:5173 and 127.0.0.1:8000.
-// Set VITE_API_BASE_URL to an absolute API URL only when deploying separately.
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "/api").replace(/\/$/, "");
+// Use the Vite proxy in development so browser requests stay same-origin.
+// In production, VITE_API_BASE_URL can point to the separately hosted API.
+const API_BASE = (
+  import.meta.env.DEV ? "/api" : (import.meta.env.VITE_API_BASE_URL || "/api")
+).replace(/\/$/, "");
 
 async function request(path, options = {}) {
   let response;

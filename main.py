@@ -212,7 +212,7 @@ def get_all_standups():
 
 @app.get("/report/today/{team_id}")
 def get_today_report(team_id: int):
-    today = date.today()
+    today = datetime.utcnow().date()
     start = datetime.combine(today, datetime.min.time())
     end = start + timedelta(days=1)
     results = fetch_standups({
@@ -239,7 +239,7 @@ def get_risk_report(team_id: int, days_missing: int = 2):
 
 @app.get("/dashboard/today/{team_id}")
 def get_dashboard(team_id: int):
-    today = date.today()
+    today = datetime.utcnow().date()
     start = datetime.combine(today, datetime.min.time())
     end = start + timedelta(days=1)
     todays_updates = fetch_standups({
@@ -273,7 +273,7 @@ def get_dashboard(team_id: int):
 
 def send_slack_report(team_id: int, user_name: Optional[str] = None):
     """Send either one employee's latest update or the full team dashboard."""
-    today = date.today()
+    today = datetime.utcnow().date()
     dashboard_url = (
         f"{os.getenv('APP_BASE_URL', 'http://127.0.0.1:8000').rstrip('/')}"
         f"/dashboard/today/{team_id}"

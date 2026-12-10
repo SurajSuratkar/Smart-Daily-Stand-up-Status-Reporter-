@@ -1,418 +1,408 @@
-# main.py
-import os
+"""Smart Daily Stand-up & Status Reporter API backed by MongoDB."""
 import json
-import requests
-from datetime import date, datetime, timedelta
+import os
 from collections import defaultdict
-from typing import List, Dict
+from datetime import date, datetime, timedelta
+from typing import Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Depends, status
-from fastapi.responses import Response
-from pydantic import BaseModel
-
-from sqlmodel import Session, select, func
-
-from database import init_db, get_session
-from models import Team, Standup
-
+import requests
+from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from groq import Groq
 
-from apscheduler.schedulers.background import BackgroundScheduler
+from database import get_database, init_db, next_sequence
+from models import Standup, Team
 
-# -------------------------------------------------------------
-# Load env & Groq client
-# -------------------------------------------------------------
 load_dotenv()
 GROQ_KEY = os.getenv("GROQ_API_KEY")
 client = Groq(api_key=GROQ_KEY) if GROQ_KEY else None
 
-# -------------------------------------------------------------
-# Utility: AI summarizer using Groq API
-# -------------------------------------------------------------
+app = FastAPI(title="Smart Standup Orchestrator", version="2.0.0")
+
+
+def document_to_dict(document: dict) -> dict:
+    """Remove MongoDB's internal ObjectId before returning API data."""
+    if not document:
+        return document
+    result = dict(document)
+    result.pop("_id", None)
+    return result
+
+
+def model_payload(model) -> dict:
+    return model.model_dump(exclude={"id"}, exclude_none=False)
+
+
 def summarize_standups(standups: List[Standup]) -> str:
-    """AI-based summarizer using Groq. Falls back to rule-based summary on error."""
+    """Summarize updates with Groq, falling back to a deterministic summary."""
     if not standups:
         return "No stand-up updates found for today."
 
-    raw_text = "\n".join([
-        f"User: {s.user_name}\nYesterday: {s.yesterday}\nToday: {s.today}\nBlockers: {s.blockers or 'None'}"
+    raw_text = "\n".join(
+        f"User: {s.user_name}\nYesterday: {s.yesterday}\nToday: {s.today}\n"
+        f"Blockers: {s.blockers or 'None'}"
         for s in standups
-    ])
-
+    )
     prompt = f"""
 You are an assistant summarizing daily stand-up updates.
 For each user, provide concise bullet points summarizing their yesterday/today work.
-Include blockers if present.
-End with one concise overall team summary.
+Include blockers if present. End with one concise overall team summary.
 
 Reports:
 {raw_text}
 """
-
-    # Try Groq LLM if configured
     if client:
         try:
             response = client.chat.completions.create(
                 model="llama-3.1-8b-instant",
                 messages=[
                     {"role": "system", "content": "You are a helpful stand-up summary assistant."},
-                    {"role": "user", "content": prompt}
+                    {"role": "user", "content": prompt},
                 ],
-                temperature=0.7
+                temperature=0.7,
             )
             return response.choices[0].message.content.strip()
-        except Exception as e:
-            print("⚠️ AI summarization failed; falling back to rule-based summary.")
-            import traceback
-            traceback.print_exc()
+        except Exception:
+            print("AI summarization failed; using the rule-based summary.")
 
-    # Fallback - simple rule-based summarizer
     summaries = []
-    for s in standups:
-        line = f"**{s.user_name}**\n- Yesterday: {s.yesterday}\n- Today: {s.today}"
-        if s.blockers and s.blockers.strip().lower() != "none":
-            line += f"\n- Blocker: {s.blockers}"
+    for item in standups:
+        line = (
+            f"**{item.user_name}**\n- Yesterday: {item.yesterday}"
+            f"\n- Today: {item.today}"
+        )
+        if item.blockers and item.blockers.strip().lower() != "none":
+            line += f"\n- Blocker: {item.blockers}"
         summaries.append(line)
-    overall = "\n\n".join(summaries)
-    return f"**Daily Stand-up Summary**\n\n{overall}\n\n**Team Summary:** The team is progressing; check blockers above."
+    return (
+        "**Daily Stand-up Summary**\n\n"
+        + "\n\n".join(summaries)
+        + "\n\n**Team Summary:** The team is progressing; check blockers above."
+    )
 
-# -------------------------------------------------------------
-# App init
-# -------------------------------------------------------------
-app = FastAPI(title="Smart Standup Orchestrator", version="1.1.0")
+
+def fetch_standups(query: dict, sort: Optional[list] = None) -> List[Standup]:
+    cursor = get_database().standups.find(query)
+    if sort:
+        cursor = cursor.sort(sort)
+    return [Standup(**document_to_dict(doc)) for doc in cursor]
+
+
+def detect_risks(team_id: int, days_missing: int = 2) -> List[Dict]:
+    """Detect unchanged tasks and repeated blockers from the previous day."""
+    today = datetime.utcnow().date()
+    yesterday = today - timedelta(days=1)
+    since = datetime.combine(today - timedelta(days=7), datetime.min.time())
+    recent = fetch_standups(
+        {"team_id": team_id, "created_at": {"$gte": since}},
+        [("user_name", 1), ("created_at", 1)],
+    )
+
+    user_entries = defaultdict(list)
+    for item in recent:
+        user_entries[item.user_name].append(item)
+
+    risks: List[Dict] = []
+    for user, entries in user_entries.items():
+        by_date = {entry.created_at.date(): entry for entry in entries}
+        today_entry = by_date.get(today)
+        yesterday_entry = by_date.get(yesterday)
+        if not today_entry or not yesterday_entry:
+            continue
+
+        if today_entry.today.strip().lower() == yesterday_entry.today.strip().lower():
+            risks.append({
+                "user": user,
+                "type": "Stale Task",
+                "description": (
+                    f"Task unchanged between {yesterday} and {today}: "
+                    f"'{today_entry.today}'"
+                ),
+            })
+
+        today_blocker = (today_entry.blockers or "").strip().lower()
+        yesterday_blocker = (yesterday_entry.blockers or "").strip().lower()
+        ignored = {"none", "no blockers", "n/a", "na", ""}
+        if today_blocker == yesterday_blocker and today_blocker not in ignored:
+            risks.append({
+                "user": user,
+                "type": "Repeated Blocker",
+                "description": (
+                    f"Same blocker reported on {yesterday} and {today}: "
+                    f"'{today_entry.blockers}'"
+                ),
+            })
+
+    # As in the original app, missing-update detection is based on people who
+    # have submitted at least one stand-up. A full employee roster is not yet stored.
+    latest_by_user = get_database().standups.aggregate([
+        {"$match": {"team_id": team_id}},
+        {"$group": {"_id": "$user_name", "last_at": {"$max": "$created_at"}}},
+    ])
+    cutoff = today - timedelta(days=max(days_missing - 1, 0))
+    for row in latest_by_user:
+        last_at = row.get("last_at")
+        if last_at is None or last_at.date() < cutoff:
+            risks.append({
+                "user": row["_id"],
+                "type": "Missing Update",
+                "description": (
+                    f"Last update was on {last_at.date() if last_at else 'never'} "
+                    f"— no update in last {days_missing} days."
+                ),
+            })
+    return risks
+
 
 @app.on_event("startup")
 def on_startup():
-    print("Initializing database...")
+    print("Initializing MongoDB...")
     init_db()
     start_scheduler()
 
-# -------------------------------------------------------------
-# Request models
-# -------------------------------------------------------------
-class StartStandupRequest(BaseModel):
-    team_id: str
-    scheduled_by: str | None = None
 
-# -------------------------------------------------------------
-# Teams endpoints
-# -------------------------------------------------------------
-@app.post("/teams")
-def create_team(team: Team, session: Session = Depends(get_session)):
-    session.add(team)
-    session.commit()
-    session.refresh(team)
-    return team
+@app.post("/teams", status_code=status.HTTP_201_CREATED)
+def create_team(team: Team):
+    db = get_database()
+    payload = model_payload(team)
+    payload["id"] = team.id if team.id is not None else next_sequence("team_id")
+    if db.teams.find_one({"id": payload["id"]}):
+        raise HTTPException(status_code=409, detail="Team ID already exists")
+    db.teams.insert_one(payload)
+    return payload
+
 
 @app.get("/teams")
-def get_teams(session: Session = Depends(get_session)):
-    return session.exec(select(Team)).all()
+def get_teams():
+    return [document_to_dict(doc) for doc in get_database().teams.find().sort("id", 1)]
 
-# -------------------------------------------------------------
-# Standup endpoints
-# -------------------------------------------------------------
+
 @app.post("/standup", status_code=status.HTTP_201_CREATED)
-def submit_standup(standup: Standup, session: Session = Depends(get_session)):
-    # Validate team
-    team = session.get(Team, standup.team_id)
-    if not team:
+def submit_standup(standup: Standup):
+    db = get_database()
+    if not db.teams.find_one({"id": standup.team_id}):
         raise HTTPException(status_code=404, detail="Team not found")
 
-    # Save standup
-    session.add(standup)
-    session.commit()
-    session.refresh(standup)
+    payload = model_payload(standup)
+    payload["id"] = standup.id if standup.id is not None else next_sequence("standup_id")
+    db.standups.insert_one(payload)
 
-    # After saving, send only this user's update to Slack (real-time)
     try:
         send_slack_report(team_id=standup.team_id, user_name=standup.user_name)
-        print(f"✅ Slack updated automatically for {standup.user_name}")
-    except Exception as e:
-        # Don't block the user on Slack failures
-        print(f"⚠️ Slack auto-update failed for {standup.user_name}: {e}")
+    except Exception as exc:
+        print(f"Slack auto-update failed for {standup.user_name}: {exc}")
 
-    return {"message": "Stand-up submitted successfully", "standup": standup}
+    return {"message": "Stand-up submitted successfully", "standup": payload}
+
 
 @app.get("/standup")
-def get_all_standups(session: Session = Depends(get_session)):
-    return session.exec(select(Standup)).all()
+def get_all_standups():
+    return [
+        document_to_dict(doc)
+        for doc in get_database().standups.find().sort("created_at", -1)
+    ]
 
-# -------------------------------------------------------------
-# Daily summary endpoint
-# -------------------------------------------------------------
+
 @app.get("/report/today/{team_id}")
-def get_today_report(team_id: int, session: Session = Depends(get_session)):
+def get_today_report(team_id: int):
     today = date.today()
-    tomorrow = today + timedelta(days=1)
-    statement = select(Standup).where(
-        Standup.team_id == team_id,
-        Standup.created_at >= datetime.combine(today, datetime.min.time()),
-        Standup.created_at < datetime.combine(tomorrow, datetime.min.time())
-    )
-    results = session.exec(statement).all()
-    report_text = summarize_standups(results)
-    return {"team_id": team_id, "date": today.isoformat(), "report": report_text}
+    start = datetime.combine(today, datetime.min.time())
+    end = start + timedelta(days=1)
+    results = fetch_standups({
+        "team_id": team_id,
+        "created_at": {"$gte": start, "$lt": end},
+    }, [("created_at", 1)])
+    return {
+        "team_id": team_id,
+        "date": today.isoformat(),
+        "report": summarize_standups(results),
+    }
 
-# -------------------------------------------------------------
-# Risk detection endpoint (pretty JSON)
-# -------------------------------------------------------------
+
 @app.get("/risk/today/{team_id}")
-def get_risk_report(team_id: int, days_missing: int = 2, session: Session = Depends(get_session)):
-    today = datetime.utcnow().date()
-    yesterday = today - timedelta(days=1)
+def get_risk_report(team_id: int, days_missing: int = 2):
+    if days_missing < 1:
+        raise HTTPException(status_code=400, detail="days_missing must be at least 1")
+    return {
+        "team_id": team_id,
+        "date": datetime.utcnow().date().isoformat(),
+        "risks": detect_risks(team_id, days_missing),
+    }
 
-    # Recent 7 days entries for repeated blocker / stale detection
-    recent_statement = select(Standup).where(
-        Standup.team_id == team_id,
-        Standup.created_at >= datetime.combine(today - timedelta(days=7), datetime.min.time())
-    ).order_by(Standup.user_name, Standup.created_at)
-    recent = session.exec(recent_statement).all()
 
-    # Per-user lists
-    user_entries = defaultdict(list)
-    for s in recent:
-        user_entries[s.user_name].append(s)
-
-    risks: List[Dict] = []
-
-    # Stale tasks and repeated blockers
-    for user, entries in user_entries.items():
-        by_date = {}
-        for e in entries:
-            by_date[e.created_at.date()] = e
-        today_entry = by_date.get(today)
-        yesterday_entry = by_date.get(yesterday)
-
-        if today_entry and yesterday_entry:
-            if today_entry.today.strip().lower() == yesterday_entry.today.strip().lower():
-                risks.append({
-                    "user": user,
-                    "type": "Stale Task",
-                    "description": f"Task unchanged between {yesterday} and {today}: '{today_entry.today}'"
-                })
-
-            t_block = (today_entry.blockers or "").strip().lower()
-            y_block = (yesterday_entry.blockers or "").strip().lower()
-            if t_block and y_block and t_block == y_block and t_block not in ["none", "no blockers", "n/a", "na"]:
-                risks.append({
-                    "user": user,
-                    "type": "Repeated Blocker",
-                    "description": f"Same blocker reported on {yesterday} and {today}: '{today_entry.blockers}'"
-                })
-
-    # Missing updates: infer members by last posted
-    team_recent_stmt = select(Standup.user_name, func.max(Standup.created_at).label("last_at")).where(
-        Standup.team_id == team_id
-    ).group_by(Standup.user_name)
-    rows = session.exec(team_recent_stmt).all()
-    for row in rows:
-        user = row[0]
-        last_at = row[1]
-        if last_at is None or last_at.date() < (today - timedelta(days=days_missing - 1)):
-            risks.append({
-                "user": user,
-                "type": "Missing Update",
-                "description": f"Last update was on {last_at.date() if last_at else 'never'} — no update in last {days_missing} days."
-            })
-
-    result = {"team_id": team_id, "date": today.isoformat(), "risks": risks}
-    return Response(content=json.dumps(result, indent=2), media_type="application/json")
-
-# -------------------------------------------------------------
-# Dashboard Endpoint (latest per user only)
-# -------------------------------------------------------------
 @app.get("/dashboard/today/{team_id}")
-def get_dashboard(team_id: int, session: Session = Depends(get_session)):
+def get_dashboard(team_id: int):
     today = date.today()
-    tomorrow = today + timedelta(days=1)
+    start = datetime.combine(today, datetime.min.time())
+    end = start + timedelta(days=1)
+    todays_updates = fetch_standups({
+        "team_id": team_id,
+        "created_at": {"$gte": start, "$lt": end},
+    }, [("created_at", 1)])
 
-    # fetch today's standups
-    statement = select(Standup).where(
-        Standup.team_id == team_id,
-        Standup.created_at >= datetime.combine(today, datetime.min.time()),
-        Standup.created_at < datetime.combine(tomorrow, datetime.min.time())
-    )
-    standups = session.exec(statement).all()
-
-    # keep only latest entry per user
-    latest_entries = {s.user_name: s for s in standups}
-    standups = list(latest_entries.values())
-
-    summary = summarize_standups(standups)
-
-    # reuse risk detection summary (7-day window) to include risks in dashboard
-    yesterday = today - timedelta(days=1)
-    recent_statement = select(Standup).where(
-        Standup.team_id == team_id,
-        Standup.created_at >= datetime.combine(today - timedelta(days=7), datetime.min.time())
-    ).order_by(Standup.user_name, Standup.created_at)
-    recent = session.exec(recent_statement).all()
-
-    user_entries = defaultdict(list)
-    for s in recent:
-        user_entries[s.user_name].append(s)
-
-    risks = []
-    for user, entries in user_entries.items():
-        by_date = {e.created_at.date(): e for e in entries}
-        today_entry = by_date.get(today)
-        yesterday_entry = by_date.get(yesterday)
-        if today_entry and yesterday_entry:
-            if today_entry.today.strip().lower() == yesterday_entry.today.strip().lower():
-                risks.append({
-                    "user": user,
-                    "type": "Stale Task",
-                    "description": f"Task unchanged between {yesterday} and {today}: '{today_entry.today}'"
-                })
-            t_block = (today_entry.blockers or "").strip().lower()
-            y_block = (yesterday_entry.blockers or "").strip().lower()
-            if t_block and y_block and t_block == y_block and t_block not in ["none", "no blockers", "n/a", "na"]:
-                risks.append({
-                    "user": user,
-                    "type": "Repeated Blocker",
-                    "description": f"Same blocker reported on {yesterday} and {today}: '{today_entry.blockers}'"
-                })
+    latest_by_user = {}
+    for item in todays_updates:
+        latest_by_user[item.user_name] = item
+    standups = list(latest_by_user.values())
 
     dashboard = {
         "team_id": team_id,
         "date": today.isoformat(),
-        "summary": summary,
-        "risks": risks,
+        "summary": summarize_standups(standups),
+        "risks": detect_risks(team_id),
         "updates": [
             {
-                "user": s.user_name,
-                "yesterday": s.yesterday,
-                "today": s.today,
-                "blockers": s.blockers,
-                "created_at": s.created_at.isoformat()
-            } for s in standups
-        ]
+                "user": item.user_name,
+                "yesterday": item.yesterday,
+                "today": item.today,
+                "blockers": item.blockers,
+                "created_at": item.created_at.isoformat(),
+            }
+            for item in standups
+        ],
     }
-    return Response(content=json.dumps(dashboard, indent=2), media_type="application/json")
+    return JSONResponse(content=dashboard)
 
-# -------------------------------------------------------------
-# Slack delivery (smart: full or per-user)
-# -------------------------------------------------------------
-def send_slack_report(team_id: int, user_name: str | None = None):
-    """
-    Sends a Slack message.
-    - If user_name is None: produce a full team report (used by scheduler).
-    - If user_name is provided: publish only that user's latest update.
-    This implementation queries the internal dashboard endpoint and filters client-side,
-    so the function is independent of DB session usage and safe for scheduler calls.
-    """
+
+def send_slack_report(team_id: int, user_name: Optional[str] = None):
+    """Send either one employee's latest update or the full team dashboard."""
     today = date.today()
-    dashboard_url = f"http://127.0.0.1:8000/dashboard/today/{team_id}"
+    dashboard_url = (
+        f"{os.getenv('APP_BASE_URL', 'http://127.0.0.1:8000').rstrip('/')}"
+        f"/dashboard/today/{team_id}"
+    )
     try:
-        resp = requests.get(dashboard_url, timeout=10)
-        dashboard = resp.json()
-    except Exception as e:
-        print(f"⚠️ Failed to fetch dashboard for Slack message: {e}")
+        response = requests.get(dashboard_url, timeout=10)
+        response.raise_for_status()
+        dashboard = response.json()
+    except Exception as exc:
+        print(f"Failed to fetch dashboard for Slack message: {exc}")
         dashboard = {"summary": "No summary available.", "risks": [], "updates": []}
 
     summary = dashboard.get("summary", "No summary available.")
     risks = dashboard.get("risks", [])
     updates = dashboard.get("updates", [])
+    updates = list({item["user"]: item for item in updates}.values())
 
-    # dedupe latest per user (dashboard already does this, but keep safe)
-    unique_updates = {u["user"]: u for u in updates}
-    updates = list(unique_updates.values())
-
-    # If user_name specified, filter down to only that user
     if user_name:
-        updates = [u for u in updates if u["user"].lower() == user_name.lower()]
-        # If not found, nothing to post
+        updates = [item for item in updates if item["user"].lower() == user_name.lower()]
         if not updates:
-            print(f"ℹ️ No today's update found for user {user_name}; skipping Slack post.")
+            print(f"No today's update found for {user_name}; skipping Slack post.")
             return
-        # create a short summary for the single user
-        u = updates[0]
-        summary = f"🧍 *{u['user']}*'s latest stand-up:\n- Yesterday: {u['yesterday']}\n- Today: {u['today']}\n- Blockers: {u['blockers'] or 'None'}"
+        item = updates[0]
+        summary = (
+            f"🧍 *{item['user']}*'s latest stand-up:\n"
+            f"- Yesterday: {item['yesterday']}\n- Today: {item['today']}\n"
+            f"- Blockers: {item['blockers'] or 'None'}"
+        )
 
-    # Risk text only meaningful for full reports
     if user_name:
         risk_text = "_(No team risk summary for individual updates)_"
     elif not risks:
         risk_text = ":white_check_mark: No major risks detected."
     else:
-        risk_text = "\n".join([f"• *{r['user']}* — {r['type']}: {r['description']}" for r in risks])
+        risk_text = "\n".join(
+            f"• *{risk['user']}* — {risk['type']}: {risk['description']}"
+            for risk in risks
+        )
 
-    # Updates text
-    if not updates:
-        updates_text = "_No stand-up updates found for today._"
-    else:
-        updates_text = "\n".join([
-            f"• *{u['user']}*\n   • Yesterday: {u['yesterday']}\n   • Today: {u['today']}\n   • Blockers: {u['blockers']}"
-            for u in updates
-        ])
-
-    title = f"📅 Daily Stand-up Report — {today}" if user_name is None else f"🧍 Stand-up Update — {user_name}"
-
-    message = {
-        "blocks": [
-            {"type": "header", "text": {"type": "plain_text", "text": title}},
-            {"type": "section", "text": {"type": "mrkdwn", "text": f"*Team ID:* {team_id}"}},
-            {"type": "divider"},
-            {"type": "section", "text": {"type": "mrkdwn", "text": f"*🧠 Summary:*\n{summary}"}},
-        ]
-    }
-
+    updates_text = (
+        "_No stand-up updates found for today._"
+        if not updates
+        else "\n".join(
+            f"• *{item['user']}*\n   • Yesterday: {item['yesterday']}"
+            f"\n   • Today: {item['today']}\n   • Blockers: {item['blockers'] or 'None'}"
+            for item in updates
+        )
+    )
+    title = (
+        f"📅 Daily Stand-up Report — {today}"
+        if user_name is None
+        else f"🧍 Stand-up Update — {user_name}"
+    )
+    blocks = [
+        {"type": "header", "text": {"type": "plain_text", "text": title}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*Team ID:* {team_id}"}},
+        {"type": "divider"},
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*🧠 Summary:*\n{summary}"}},
+    ]
     if user_name is None:
-        message["blocks"].extend([
+        blocks.extend([
             {"type": "divider"},
             {"type": "section", "text": {"type": "mrkdwn", "text": f"*⚠️ Risks:*\n{risk_text}"}},
         ])
-
-    message["blocks"].extend([
+    blocks.extend([
         {"type": "divider"},
         {"type": "section", "text": {"type": "mrkdwn", "text": f"*🧾 Updates:*\n{updates_text}"}},
-        {"type": "context", "elements": [{"type": "mrkdwn", "text": "_Generated automatically by Smart Daily Stand-up Reporter 🤖_"}]}
+        {"type": "context", "elements": [{
+            "type": "mrkdwn",
+            "text": "_Generated automatically by Smart Daily Stand-up Reporter 🤖_",
+        }]},
     ])
 
-    slack_webhook = os.getenv("SLACK_WEBHOOK_URL")
-    if not slack_webhook:
-        print("⚠️ SLACK_WEBHOOK_URL not configured; skipping Slack post.")
+    webhook = os.getenv("SLACK_WEBHOOK_URL")
+    if not webhook:
+        print("SLACK_WEBHOOK_URL not configured; skipping Slack post.")
         return
-
-    r = requests.post(slack_webhook, json=message, timeout=10)
-    if r.status_code != 200:
-        print(f"⚠️ Slack post failed: {r.status_code} - {r.text}")
+    slack_response = requests.post(webhook, json={"blocks": blocks}, timeout=10)
+    if slack_response.status_code != 200:
+        print(f"Slack post failed: {slack_response.status_code} - {slack_response.text}")
     else:
-        kind = "full team report" if user_name is None else f"{user_name}'s update"
-        print(f"✅ Slack {kind} posted for team {team_id}")
+        label = "full team report" if user_name is None else f"{user_name}'s update"
+        print(f"Slack {label} posted for team {team_id}")
 
-# -------------------------------------------------------------
-# Optional endpoint to trigger slack manually
-# -------------------------------------------------------------
+
 @app.post("/notify/slack/{team_id}")
 def notify_slack(team_id: int):
     send_slack_report(team_id, None)
-    return {"message": "Report successfully queued for Slack."}
+    return {"message": "Report successfully sent to Slack if configured."}
 
-# -------------------------------------------------------------
-# Scheduler (reload-safe)
-# -------------------------------------------------------------
+
 _scheduler = None
+
+
 def start_scheduler():
     global _scheduler
     if _scheduler and _scheduler.running:
         print("Scheduler already running; skipping re-init.")
         return
     _scheduler = BackgroundScheduler()
-    # full-team daily report at 10:00
-    _scheduler.add_job(lambda: send_slack_report(1, None), "cron", hour=10, minute=0)
-    _scheduler.start()
-    print("✅ Daily Slack auto-report scheduled for 10:00 AM")
+    # Send a report for every team, rather than assuming that team ID 1 exists.
+    def send_all_team_reports():
+        for team in get_database().teams.find({}, {"id": 1}):
+            send_slack_report(int(team["id"]), None)
 
-# -------------------------------------------------------------
-# Health + start-standup small endpoints
-# -------------------------------------------------------------
+    _scheduler.add_job(send_all_team_reports, "cron", hour=10, minute=0)
+    _scheduler.start()
+    print("Daily Slack auto-report scheduled for 10:00 AM")
+
+
 @app.get("/health")
 async def health():
-    return {"status": "ok", "date": date.today().isoformat()}
+    try:
+        get_database().command("ping")
+        database_status = "connected"
+    except Exception:
+        database_status = "disconnected"
+    return {
+        "status": "ok" if database_status == "connected" else "degraded",
+        "database": database_status,
+        "date": date.today().isoformat(),
+    }
+
+
+class StartStandupRequest(BaseModel):
+    team_id: str
+    scheduled_by: Optional[str] = None
+
 
 @app.post("/start-standup")
 async def start_standup(payload: StartStandupRequest):
-    # placeholder for a scheduler trigger or webhook invocation
-    return {"message": "standup trigger received", "team_id": payload.team_id, "scheduled_by": payload.scheduled_by}
+    return {
+        "message": "standup trigger received",
+        "team_id": payload.team_id,
+        "scheduled_by": payload.scheduled_by,
+    }

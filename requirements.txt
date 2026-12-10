@@ -1,6 +1,6 @@
 fastapi
 uvicorn
-sqlmodel
+pymongo[srv]
 requests
 python-dotenv
 apscheduler

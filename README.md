@@ -1,70 +1,128 @@
-# 🤖 Smart Daily Stand-up & Status Reporter  
-**AI-powered automated stand-up assistant for teams — built with FastAPI, Groq, SQLModel, and Slack integration.**
+# 🤖 Smart Daily Stand-up & Status Reporter
 
----
+AI-powered daily stand-up assistant built with **FastAPI, MongoDB, Groq, and Slack**.
 
-## 🚀 Overview
+## Features
 
-**Smart Daily Stand-up & Status Reporter** automates your team’s daily stand-up process.
+- Submit and retrieve team stand-up updates through FastAPI.
+- Store teams and stand-ups in MongoDB Atlas.
+- Summarize updates with Groq (LLaMA 3.1), with a rule-based fallback.
+- Detect unchanged tasks, repeated blockers, and overdue updates from previously active contributors.
+- Send individual updates and daily team reports to Slack.
+- Keep integer team and stand-up IDs for compatibility with the original API.
 
-It collects updates from team members, summarizes them using AI, detects risks (like stale tasks or blockers), and sends a beautifully formatted report to Slack — both instantly and daily at 10 AM.
+## Architecture
 
-This project demonstrates **AI automation**, **NLP summarization**, **risk detection**, and **workflow orchestration** — all built in Python using modern frameworks.
+```text
+Web client / API
+      |
+      v
+   FastAPI
+      |
+      +------> MongoDB Atlas (teams, standups, counters)
+      |
+      +------> Groq LLaMA summarization
+      |
+      +------> Slack incoming webhook
+      |
+      +------> APScheduler (daily 10:00 report)
+```
 
----
+## Requirements
 
-## 🧩 Features
+- Python 3.10+
+- MongoDB Atlas cluster or a local MongoDB server
+- Optional: Groq API key
+- Optional: Slack Incoming Webhook URL
 
-| Feature | Description |
-|----------|--------------|
-| 🤖 **AI Summarization (Groq)** | Uses LLaMA 3.1 model to generate concise team summaries |
-| 📅 **Automated Scheduler** | Sends a full stand-up summary report every day at 10 AM |
-| 🧍 **Individual Updates** | Instantly posts each team member’s update to Slack |
-| ⚠️ **Risk Detection** | Flags stale tasks, repeated blockers, and missing updates |
-| 💬 **Slack Integration** | Sends professional Slack messages using Block Kit formatting |
-| 🧠 **Database Persistence** | Stores all updates using SQLModel + SQLite |
-| 🛠️ **Extensible Design** | Supports follow-up agents, dashboards, and integrations |
+## Setup
 
----
+1. Clone the repository and enter the project folder:
 
- 🏗️ Architecture
+   ```bash
+   git clone https://github.com/SurajSuratkar/Smart-Daily-Stand-up-Status-Reporter-.git
+   cd Smart-Daily-Stand-up-Status-Reporter-
+   ```
 
-User submits standup (API/Slack) 
-        ↓
-FastAPI stores update in database
-        ↓
-Groq LLaMA model summarizes all standups
-        ↓
-Risk detection agent flags issues
-        ↓
-Slack message auto-sent (individual or full summary)
+2. Create and activate a virtual environment:
 
+   **Windows**
+   ```powershell
+   python -m venv .venv
+   .venv\\Scripts\\activate
+   ```
 
+   **macOS / Linux**
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate
+   ```
 
-Installation & Setup
-1️⃣ Clone the Repository
-git clone https://github.com/<your-username>/smart-daily-standup-reporter.git
-cd smart-daily-standup-reporter
+3. Install dependencies:
 
-2️⃣ Create a Virtual Environment
-python -m venv venv
-source venv/bin/activate  # on macOS/Linux
-venv\Scripts\activate     # on Windows
+   ```bash
+   pip install -r requirements.txt
+   ```
 
-3️⃣ Install Dependencies
-pip install -r requirements.txt
+4. Create your local environment file:
 
-4️⃣ Create an Environment File
+   **Windows**
+   ```powershell
+   Copy-Item .env.example .env
+   ```
 
-Make a .env file in the project root:
+   **macOS / Linux**
+   ```bash
+   cp .env.example .env
+   ```
 
-GROQ_API_KEY=your_groq_api_key_here
-SLACK_WEBHOOK_URL=https://hooks.slack.com/services/XXXX/YYYY/ZZZZ
+5. Edit `.env` and set:
 
+   - `MONGODB_URI`: MongoDB Atlas connection string. In Atlas, create a database user and allow your application IP in Network Access.
+   - `MONGODB_DATABASE`: database name (defaults to `standup_reporter`).
+   - `GROQ_API_KEY`: optional; without it the API uses its rule-based summary.
+   - `SLACK_WEBHOOK_URL`: optional; without it Slack notifications are skipped.
+   - `APP_BASE_URL`: API base URL used by Slack report delivery.
 
-Or copy the example:
+6. Start the API:
 
-cp .env.example .env
+   ```bash
+   uvicorn main:app --reload
+   ```
 
-5️⃣ Start the Server
-uvicorn main:app --reload
+7. Open the interactive API docs at `http://127.0.0.1:8000/docs`. Check `/health` to verify MongoDB connectivity.
+
+## Migrate existing SQLite data
+
+If you have an existing `standup.db`, keep a backup and configure `MONGODB_URI` first. Then run:
+
+```bash
+python migrate_sqlite_to_mongo.py
+```
+
+The migration copies teams and stand-up records while preserving their integer IDs and timestamps. It is safe to run more than once because records are upserted. The original SQLite file is not modified or deleted.
+
+If you no longer need SQLite after verifying the MongoDB data, archive the database backup yourself.
+
+## API endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | API and MongoDB health |
+| POST | `/teams` | Create a team |
+| GET | `/teams` | List teams |
+| POST | `/standup` | Submit a stand-up update |
+| GET | `/standup` | List stand-up updates |
+| GET | `/report/today/{team_id}` | Today's AI summary |
+| GET | `/risk/today/{team_id}` | Team risk report |
+| GET | `/dashboard/today/{team_id}` | Dashboard summary, risks, and updates |
+| POST | `/notify/slack/{team_id}` | Send a team report to Slack |
+| POST | `/start-standup` | Stand-up trigger placeholder |
+
+## Security notes
+
+- Never commit `.env` or real API keys.
+- Use a dedicated MongoDB database user with only the required database permissions.
+- Restrict MongoDB Atlas Network Access to trusted application IP addresses where practical.
+- The current app does not yet implement employee/manager authentication or a complete employee roster. Missing-update detection can only reason about people who have previously submitted a stand-up.
+- Deployments should set `APP_BASE_URL` to the publicly reachable HTTPS API URL. The scheduler should run in only one application instance to avoid duplicate Slack reports.

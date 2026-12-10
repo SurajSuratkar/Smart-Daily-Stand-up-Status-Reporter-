@@ -10,6 +10,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from groq import Groq
 
 from database import get_database, init_db, next_sequence
@@ -393,7 +394,7 @@ async def health():
     }
 
 
-class StartStandupRequest(Team.__bases__[0]):
+class StartStandupRequest(BaseModel):
     team_id: str
     scheduled_by: Optional[str] = None
 

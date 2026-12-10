@@ -3,6 +3,7 @@ import json
 import os
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Dict, List, Optional
 
 import requests
@@ -50,6 +51,22 @@ def document_to_dict(document: dict) -> dict:
 
 def model_payload(model) -> dict:
     return model.model_dump(exclude={"id"}, exclude_none=False)
+
+
+
+def local_day_window(day: Optional[date] = None):
+    """Return the local calendar date and its UTC-naive MongoDB boundaries.
+
+    Stand-up timestamps are stored as naive UTC values (datetime.utcnow()).
+    Convert local midnight to UTC before querying those records.
+    """
+    app_timezone = ZoneInfo(os.getenv("APP_TIMEZONE", "Asia/Kolkata"))
+    local_day = day or datetime.now(app_timezone).date()
+    local_start = datetime.combine(local_day, datetime.min.time(), tzinfo=app_timezone)
+    local_end = local_start + timedelta(days=1)
+    start_utc = local_start.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+    end_utc = local_end.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+    return local_day, start_utc, end_utc
 
 
 def summarize_standups(standups: List[Standup]) -> str:
@@ -228,9 +245,7 @@ def get_all_standups():
 
 @app.get("/report/today/{team_id}")
 def get_today_report(team_id: int):
-    today = date.today()
-    start = datetime.combine(today, datetime.min.time())
-    end = start + timedelta(days=1)
+    today, start, end = local_day_window()
     results = fetch_standups({
         "team_id": team_id,
         "created_at": {"$gte": start, "$lt": end},
@@ -255,9 +270,7 @@ def get_risk_report(team_id: int, days_missing: int = 2):
 
 @app.get("/dashboard/today/{team_id}")
 def get_dashboard(team_id: int):
-    today = date.today()
-    start = datetime.combine(today, datetime.min.time())
-    end = start + timedelta(days=1)
+    today, start, end = local_day_window()
     todays_updates = fetch_standups({
         "team_id": team_id,
         "created_at": {"$gte": start, "$lt": end},

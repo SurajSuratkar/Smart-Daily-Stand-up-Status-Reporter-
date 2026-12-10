@@ -124,11 +124,12 @@ def fetch_standups(query: dict, sort: Optional[list] = None) -> List[Standup]:
     return [Standup(**document_to_dict(doc)) for doc in cursor]
 
 
-def detect_risks(team_id: int, days_missing: int = 2) -> List[Dict]:
-    """Detect unchanged tasks and repeated blockers from the previous day."""
-    today = datetime.utcnow().date()
+def detect_risks(team_id: int, days_missing: int = 2, selected_day: Optional[date] = None) -> List[Dict]:
+    """Detect unchanged tasks and repeated blockers around the selected local day."""
+    app_timezone = ZoneInfo(os.getenv("APP_TIMEZONE", "Asia/Kolkata"))
+    today = selected_day or datetime.now(app_timezone).date()
     yesterday = today - timedelta(days=1)
-    since = datetime.combine(today - timedelta(days=7), datetime.min.time())
+    _, since, _ = local_day_window(today - timedelta(days=7))
     recent = fetch_standups(
         {"team_id": team_id, "created_at": {"$gte": since}},
         [("user_name", 1), ("created_at", 1)],
@@ -140,7 +141,10 @@ def detect_risks(team_id: int, days_missing: int = 2) -> List[Dict]:
 
     risks: List[Dict] = []
     for user, entries in user_entries.items():
-        by_date = {entry.created_at.date(): entry for entry in entries}
+        by_date = {
+            entry.created_at.replace(tzinfo=ZoneInfo("UTC")).astimezone(app_timezone).date(): entry
+            for entry in entries
+        }
         today_entry = by_date.get(today)
         yesterday_entry = by_date.get(yesterday)
         if not today_entry or not yesterday_entry:
@@ -178,12 +182,16 @@ def detect_risks(team_id: int, days_missing: int = 2) -> List[Dict]:
     cutoff = today - timedelta(days=max(days_missing - 1, 0))
     for row in latest_by_user:
         last_at = row.get("last_at")
-        if last_at is None or last_at.date() < cutoff:
+        last_local_date = (
+            last_at.replace(tzinfo=ZoneInfo("UTC")).astimezone(app_timezone).date()
+            if last_at else None
+        )
+        if last_local_date is None or last_local_date < cutoff:
             risks.append({
                 "user": row["_id"],
                 "type": "Missing Update",
                 "description": (
-                    f"Last update was on {last_at.date() if last_at else 'never'} "
+                    f"Last update was on {last_local_date if last_local_date else 'never'} "
                     f"— no update in last {days_missing} days."
                 ),
             })
@@ -244,8 +252,8 @@ def get_all_standups():
 
 
 @app.get("/report/today/{team_id}")
-def get_today_report(team_id: int):
-    today, start, end = local_day_window()
+def get_today_report(team_id: int, selected_date: Optional[date] = None):
+    today, start, end = local_day_window(selected_date)
     results = fetch_standups({
         "team_id": team_id,
         "created_at": {"$gte": start, "$lt": end},
@@ -258,19 +266,19 @@ def get_today_report(team_id: int):
 
 
 @app.get("/risk/today/{team_id}")
-def get_risk_report(team_id: int, days_missing: int = 2):
+def get_risk_report(team_id: int, days_missing: int = 2, selected_date: Optional[date] = None):
     if days_missing < 1:
         raise HTTPException(status_code=400, detail="days_missing must be at least 1")
     return {
         "team_id": team_id,
-        "date": datetime.utcnow().date().isoformat(),
-        "risks": detect_risks(team_id, days_missing),
+        "date": (selected_date or datetime.now(ZoneInfo(os.getenv("APP_TIMEZONE", "Asia/Kolkata"))).date()).isoformat(),
+        "risks": detect_risks(team_id, days_missing, selected_date),
     }
 
 
 @app.get("/dashboard/today/{team_id}")
-def get_dashboard(team_id: int):
-    today, start, end = local_day_window()
+def get_dashboard(team_id: int, selected_date: Optional[date] = None):
+    today, start, end = local_day_window(selected_date)
     todays_updates = fetch_standups({
         "team_id": team_id,
         "created_at": {"$gte": start, "$lt": end},
@@ -285,7 +293,7 @@ def get_dashboard(team_id: int):
         "team_id": team_id,
         "date": today.isoformat(),
         "summary": summarize_standups(standups),
-        "risks": detect_risks(team_id),
+        "risks": detect_risks(team_id, selected_day=today),
         "updates": [
             {
                 "user": item.user_name,

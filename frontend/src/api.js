@@ -31,7 +31,7 @@ async function request(path, options = {}) {
 export const api = {
   getTeams: () => request("/teams"),
   submitStandup: (payload) => request("/standup", { method: "POST", body: JSON.stringify(payload) }),
-  getDashboard: (teamId) => request("/dashboard/today/" + encodeURIComponent(teamId)),
-  getReport: (teamId) => request("/report/today/" + encodeURIComponent(teamId)),
-  getRisks: (teamId) => request("/risk/today/" + encodeURIComponent(teamId)),
+  getDashboard: (teamId, selectedDate) => request("/dashboard/today/" + encodeURIComponent(teamId) + (selectedDate ? "?selected_date=" + encodeURIComponent(selectedDate) : "")),
+  getReport: (teamId, selectedDate) => request("/report/today/" + encodeURIComponent(teamId) + (selectedDate ? "?selected_date=" + encodeURIComponent(selectedDate) : "")),
+  getRisks: (teamId, selectedDate) => request("/risk/today/" + encodeURIComponent(teamId) + (selectedDate ? "?selected_date=" + encodeURIComponent(selectedDate) : "")),
 };

@@ -187,7 +187,9 @@ def create_team(team: Team):
     payload["id"] = team.id if team.id is not None else next_sequence("team_id")
     if db.teams.find_one({"id": payload["id"]}):
         raise HTTPException(status_code=409, detail="Team ID already exists")
-    db.teams.insert_one(payload)
+    # PyMongo adds an internal _id to the inserted dictionary. Insert a copy so
+    # that MongoDB's ObjectId never leaks into the JSON API response.
+    db.teams.insert_one(payload.copy())
     return payload
 
 
@@ -204,7 +206,9 @@ def submit_standup(standup: Standup):
 
     payload = model_payload(standup)
     payload["id"] = standup.id if standup.id is not None else next_sequence("standup_id")
-    db.standups.insert_one(payload)
+    # PyMongo adds an internal _id to the inserted dictionary. Insert a copy so
+    # that the response contains only JSON-serializable application fields.
+    db.standups.insert_one(payload.copy())
 
     try:
         send_slack_report(team_id=standup.team_id, user_name=standup.user_name)

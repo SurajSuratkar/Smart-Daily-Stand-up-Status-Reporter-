@@ -393,7 +393,7 @@ def get_teams(request: Request):
 @app.post("/standup", status_code=status.HTTP_201_CREATED)
 def submit_standup(standup: Standup, request: Request):
     user = request.state.current_user
-    standup = standup.model_copy(update={"team_id": user["team_id"], "user_name": user["name"]})
+    standup = standup.model_copy(update={"team_id": user["team_id"], "user_name": user["name"], "id": None, "created_at": datetime.utcnow()})
     db = get_database()
     if not db.teams.find_one({"id": standup.team_id}):
         raise HTTPException(status_code=404, detail="Team not found")
@@ -486,22 +486,22 @@ def get_dashboard(team_id: int, selected_date: Optional[date] = None):
 def send_slack_report(team_id: int, user_name: Optional[str] = None):
     """Send either one employee's latest update or the full team dashboard."""
     app_timezone = ZoneInfo(os.getenv("APP_TIMEZONE", "Asia/Kolkata"))
-    today = datetime.now(app_timezone).date()
-    dashboard_url = (
-        f"{os.getenv('APP_BASE_URL', 'http://127.0.0.1:8000').rstrip('/')}"
-        f"/dashboard/today/{team_id}"
+    today, start, end = local_day_window()
+    today_items = fetch_standups(
+        {"team_id": team_id, "created_at": {"$gte": start, "$lt": end}},
+        [("created_at", 1)],
     )
-    try:
-        response = requests.get(dashboard_url, timeout=10)
-        response.raise_for_status()
-        dashboard = response.json()
-    except Exception as exc:
-        print(f"Failed to fetch dashboard for Slack message: {exc}")
-        dashboard = {"summary": "No summary available.", "risks": [], "updates": []}
-
-    summary = dashboard.get("summary", "No summary available.")
-    risks = dashboard.get("risks", [])
-    updates = dashboard.get("updates", [])
+    summary = summarize_standups(today_items)
+    risks = detect_risks(team_id, selected_day=today)
+    updates = [
+        {
+            "user": item.user_name,
+            "yesterday": item.yesterday,
+            "today": item.today,
+            "blockers": item.blockers,
+        }
+        for item in today_items
+    ]
     updates = list({item["user"]: item for item in updates}.values())
 
     if user_name:

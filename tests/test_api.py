@@ -76,6 +76,8 @@ def client(monkeypatch):
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-that-is-long-enough-for-jwt-signing")
     manager = {"name": "Test Manager", "email": "manager@test.local", "role": "manager", "team_id": None, "active": True}
     employee = {"name": "Test Employee", "email": "employee@test.local", "role": "employee", "team_id": 1, "active": True}
+    from security import hash_password
+    manager["password_hash"] = hash_password("Manager-Test-Password-2026!")
     database.employees.documents.extend([manager, employee])
     monkeypatch.setattr(main, "get_database", lambda: database)
     monkeypatch.setattr(main, "next_sequence", lambda name: 1 if name == "team_id" else 1)
@@ -206,3 +208,37 @@ def test_employee_identity_and_team_are_taken_from_account(client):
     body = response.json()["standup"]
     assert body["team_id"] == 1
     assert body["user_name"] == "Test Employee"
+
+
+def test_manager_can_sign_in_and_receive_token(client):
+    response = client.post("/auth/login", json={
+        "email": "manager@test.local",
+        "password": "Manager-Test-Password-2026!",
+    })
+    assert response.status_code == 200
+    assert response.json()["token_type"] == "bearer"
+    assert response.json()["user"]["role"] == "manager"
+
+
+def test_manager_can_create_employee_account(client):
+    client.post("/teams", json={"name": "Development"})
+    response = client.post("/employees", json={
+        "name": "New Employee",
+        "email": "new.employee@test.local",
+        "password": "Temporary-Password-2026!",
+        "team_id": 1,
+    })
+    assert response.status_code == 201
+    assert response.json()["role"] == "employee"
+    assert "password" not in response.json()
+    assert "password_hash" not in response.json()
+
+
+def test_employee_cannot_create_another_employee(client):
+    response = client.post("/employees", headers=client.employee_headers, json={
+        "name": "Another Employee",
+        "email": "another@test.local",
+        "password": "Temporary-Password-2026!",
+        "team_id": 1,
+    })
+    assert response.status_code == 403

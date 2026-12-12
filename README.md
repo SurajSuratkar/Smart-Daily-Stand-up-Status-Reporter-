@@ -126,3 +126,15 @@ If you no longer need SQLite after verifying the MongoDB data, archive the datab
 - Restrict MongoDB Atlas Network Access to trusted application IP addresses where practical.
 - The current app does not yet implement employee/manager authentication or a complete employee roster. Missing-update detection can only reason about people who have previously submitted a stand-up.
 - Deployments should set `APP_BASE_URL` to the publicly reachable HTTPS API URL. The scheduler should run in only one application instance to avoid duplicate Slack reports.
+
+
+## Slack notifications
+
+1. Create or open a Slack app at https://api.slack.com/apps.
+2. Enable **Incoming Webhooks** and add a webhook to the channel that should receive stand-up messages.
+3. Put the webhook URL in the backend root `.env` file as `SLACK_WEBHOOK_URL=...`. Never commit this URL.
+4. Restart FastAPI after changing `.env`.
+5. Submit a stand-up in the Employee Portal. The response will show whether the Slack notification was delivered.
+6. To send a full team report manually, use `POST /notify/slack/{team_id}` in `/docs`. It now returns an error if Slack is not configured or delivery fails.
+
+The daily team report is scheduled for 10:00 AM in `APP_TIMEZONE` (default: `Asia/Kolkata`). The backend process must be running at that time.

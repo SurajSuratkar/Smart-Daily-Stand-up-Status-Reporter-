@@ -123,7 +123,7 @@ def test_get_teams_returns_created_team(client):
 
 
 def test_submit_standup_requires_existing_team(client):
-    response = client.post("/standup", json={
+    response = client.post("/standup", headers=client.employee_headers, json={
         "team_id": 999,
         "user_name": "Suraj",
         "yesterday": "Finished API",
@@ -154,7 +154,7 @@ def test_submit_and_list_standups(client):
 
 def test_today_report_returns_summary(client):
     client.post("/teams", json={"name": "Development"})
-    client.post("/standup", json={
+    client.post("/standup", headers=client.employee_headers, json={
         "team_id": 1,
         "user_name": "Suraj",
         "yesterday": "Finished API",

@@ -46,6 +46,11 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
 class EmployeeCreate(BaseModel):
     name: str
     email: str
@@ -83,7 +88,7 @@ async def authentication_middleware(request: Request, call_next):
         return JSONResponse(status_code=403, content={"detail": "Manager accounts cannot submit employee stand-ups."})
 
     if role == "employee":
-        allowed = (path == "/teams" and request.method == "GET") or (path == "/standup" and request.method == "POST") or path == "/auth/me"
+        allowed = (path == "/teams" and request.method == "GET") or (path == "/standup" and request.method == "POST") or path in {"/auth/me", "/auth/change-password"}
         if not allowed:
             return JSONResponse(status_code=403, content={"detail": "Manager access is required for this action."})
         if request.method == "POST" and path == "/standup" and user.get("team_id") is None:
@@ -138,6 +143,22 @@ def login(payload: LoginRequest):
             "team_id": user.get("team_id"),
         },
     }
+
+
+@app.post("/auth/change-password")
+def change_password(payload: PasswordChange, request: Request):
+    user = request.state.current_user
+    if not verify_password(payload.current_password, user.get("password_hash", "")):
+        raise HTTPException(status_code=400, detail="Current password is incorrect.")
+    try:
+        password_hash = hash_password(payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    get_database().employees.update_one(
+        {"email": user["email"]},
+        {"$set": {"password_hash": password_hash}},
+    )
+    return {"message": "Password updated successfully."}
 
 
 @app.get("/auth/me")

@@ -44,7 +44,7 @@ def _b64(data: bytes) -> str:
 
 def _secret() -> bytes:
     value = os.getenv("JWT_SECRET_KEY", "")
-    if len(value) < 32:
+    if len(value) < 32 or value.startswith("replace_with_"):
         raise RuntimeError("JWT_SECRET_KEY must be configured with at least 32 characters.")
     return value.encode()
 

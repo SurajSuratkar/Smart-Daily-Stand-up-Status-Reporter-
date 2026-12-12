@@ -181,3 +181,28 @@ def test_dashboard_returns_expected_sections(client):
     assert "summary" in body
     assert "risks" in body
     assert "updates" in body
+
+
+def test_protected_endpoint_rejects_anonymous_request(client):
+    response = client.get("/teams", headers={})
+    assert response.status_code == 401
+
+
+def test_employee_cannot_open_manager_dashboard(client):
+    response = client.get("/dashboard/today/1", headers=client.employee_headers)
+    assert response.status_code == 403
+
+
+def test_employee_identity_and_team_are_taken_from_account(client):
+    client.post("/teams", json={"name": "Development"})
+    response = client.post("/standup", headers=client.employee_headers, json={
+        "team_id": 999,
+        "user_name": "Impersonated Manager",
+        "yesterday": "Finished API",
+        "today": "Test API",
+        "blockers": "None",
+    })
+    assert response.status_code == 201
+    body = response.json()["standup"]
+    assert body["team_id"] == 1
+    assert body["user_name"] == "Test Employee"

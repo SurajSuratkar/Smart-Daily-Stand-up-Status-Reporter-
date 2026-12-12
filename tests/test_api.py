@@ -242,3 +242,16 @@ def test_employee_cannot_create_another_employee(client):
         "team_id": 1,
     })
     assert response.status_code == 403
+
+
+def test_signed_in_user_can_change_password(client):
+    response = client.post("/auth/change-password", json={
+        "current_password": "Manager-Test-Password-2026!",
+        "new_password": "New-Manager-Password-2026!",
+    })
+    assert response.status_code == 200
+    login_response = client.post("/auth/login", json={
+        "email": "manager@test.local",
+        "password": "New-Manager-Password-2026!",
+    })
+    assert login_response.status_code == 200

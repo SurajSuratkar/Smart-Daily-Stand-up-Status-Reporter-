@@ -338,8 +338,10 @@ def send_slack_report(team_id: int, user_name: Optional[str] = None):
     if user_name:
         updates = [item for item in updates if item["user"].lower() == user_name.lower()]
         if not updates:
-            print(f"No today's update found for {user_name}; skipping Slack post.")
-            return
+            raise RuntimeError(
+                f"No stand-up update for {user_name} was found in today's team report; "
+                "the record may have a different team or local date."
+            )
         item = updates[0]
         summary = (
             f"🧍 *{item['user']}*'s latest stand-up:\n"

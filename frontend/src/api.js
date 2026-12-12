@@ -34,6 +34,7 @@ async function request(path, options = {}) {
 export const api = {
   login: (email, password) => request("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   me: () => request("/auth/me"),
+  changePassword: (payload) => request("/auth/change-password", { method: "POST", body: JSON.stringify(payload) }),
   getTeams: () => request("/teams"),
   createTeam: (payload) => request("/teams", { method: "POST", body: JSON.stringify(payload) }),
   getEmployees: () => request("/employees"),

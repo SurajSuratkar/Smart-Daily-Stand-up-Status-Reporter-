@@ -74,8 +74,9 @@ class FakeDatabase:
 def client(monkeypatch):
     database = FakeDatabase()
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-that-is-long-enough-for-jwt-signing")
-    manager = {"name": "Test Manager", "email": "manager@test.local", "role": "manager", "team_id": 1, "active": True}
-    database.employees.documents.append(manager)
+    manager = {"name": "Test Manager", "email": "manager@test.local", "role": "manager", "team_id": None, "active": True}
+    employee = {"name": "Test Employee", "email": "employee@test.local", "role": "employee", "team_id": 1, "active": True}
+    database.employees.documents.extend([manager, employee])
     monkeypatch.setattr(main, "get_database", lambda: database)
     monkeypatch.setattr(main, "next_sequence", lambda name: 1 if name == "team_id" else 1)
     monkeypatch.setattr(main, "init_db", lambda: None)
@@ -85,6 +86,7 @@ def client(monkeypatch):
     with TestClient(main.app) as test_client:
         from security import create_access_token
         test_client.headers.update({"Authorization": "Bearer " + create_access_token(manager)})
+        test_client.employee_headers = {"Authorization": "Bearer " + create_access_token(employee)}
         yield test_client
 
 
@@ -140,7 +142,7 @@ def test_submit_and_list_standups(client):
         "today": "Testing API",
         "blockers": "None",
     }
-    created = client.post("/standup", json=payload)
+    created = client.post("/standup", headers=client.employee_headers, json=payload)
     assert created.status_code == 201
     assert created.json()["message"] == "Stand-up submitted successfully"
     assert "_id" not in created.json()["standup"]

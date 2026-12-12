@@ -184,7 +184,7 @@ def test_dashboard_returns_expected_sections(client):
 
 
 def test_protected_endpoint_rejects_anonymous_request(client):
-    response = client.get("/teams", headers={})
+    response = client.get("/teams", headers={"Authorization": ""})
     assert response.status_code == 401
 
 

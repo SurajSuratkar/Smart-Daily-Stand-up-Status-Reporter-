@@ -79,6 +79,9 @@ async def authentication_middleware(request: Request, call_next):
         return JSONResponse(status_code=401, content={"detail": "Account is inactive or no longer valid."})
 
     role = user.get("role")
+    if role == "manager" and path == "/standup" and request.method == "POST":
+        return JSONResponse(status_code=403, content={"detail": "Manager accounts cannot submit employee stand-ups."})
+
     if role == "employee":
         allowed = (path == "/teams" and request.method == "GET") or (path == "/standup" and request.method == "POST") or path == "/auth/me"
         if not allowed:
@@ -97,8 +100,8 @@ def create_bootstrap_manager():
     if not email and not password:
         print("No bootstrap manager configured. Set BOOTSTRAP_MANAGER_EMAIL and BOOTSTRAP_MANAGER_PASSWORD.")
         return
-    if not email or not password:
-        raise RuntimeError("Set both BOOTSTRAP_MANAGER_EMAIL and BOOTSTRAP_MANAGER_PASSWORD.")
+    if not email or not password or email == "manager@example.com" or password.startswith("replace_with_"):
+        raise RuntimeError("Replace the bootstrap manager placeholders with a real email and strong password in .env.")
     db = get_database()
     if db.employees.find_one({"email": email}):
         return

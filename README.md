@@ -124,5 +124,55 @@ If you no longer need SQLite after verifying the MongoDB data, archive the datab
 - Never commit `.env` or real API keys.
 - Use a dedicated MongoDB database user with only the required database permissions.
 - Restrict MongoDB Atlas Network Access to trusted application IP addresses where practical.
-- The current app does not yet implement employee/manager authentication or a complete employee roster. Missing-update detection can only reason about people who have previously submitted a stand-up.
+- Employee and manager sign-in and role-based API access are implemented. The manager creates employee accounts and assigns teams. Missing-update detection currently reasons about people who have previously submitted a stand-up; roster-based missing-update detection can be expanded separately.
 - Deployments should set `APP_BASE_URL` to the publicly reachable HTTPS API URL. The scheduler should run in only one application instance to avoid duplicate Slack reports.
+
+
+## Slack notifications
+
+1. Create or open a Slack app at https://api.slack.com/apps.
+2. Enable **Incoming Webhooks** and add a webhook to the channel that should receive stand-up messages.
+3. Put the webhook URL in the backend root `.env` file as `SLACK_WEBHOOK_URL=...`. Never commit this URL.
+4. Restart FastAPI after changing `.env`.
+5. Submit a stand-up in the Employee Portal. The response will show whether the Slack notification was delivered.
+6. To send a full team report manually, use `POST /notify/slack/{team_id}` in `/docs`. It now returns an error if Slack is not configured or delivery fails.
+
+The daily team report is scheduled for 10:00 AM in `APP_TIMEZONE` (default: `Asia/Kolkata`). The backend process must be running at that time.
+
+
+## Authentication and role-based access
+
+The portal uses email/password sign-in and short-lived (8-hour) signed bearer tokens.
+
+### First-time manager setup
+
+1. Add these values to the backend root `.env` file. Do not commit that file:
+   - `JWT_SECRET_KEY`: a cryptographically random secret of at least 32 characters. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+   - `BOOTSTRAP_MANAGER_NAME`: display name for the first manager.
+   - `BOOTSTRAP_MANAGER_EMAIL`: manager sign-in email.
+   - `BOOTSTRAP_MANAGER_PASSWORD`: strong password of at least 12 characters.
+2. Restart FastAPI. On startup, the app creates the manager account if that email does not already exist. It does not reset an existing manager password.
+3. Sign in through the React app using those credentials.
+4. Use **People & teams** to create teams and employee accounts. Each employee must be assigned to a team and receives a temporary password to share securely.
+
+Never use the example placeholder values as real credentials. The application refuses the documented bootstrap placeholders and refuses to issue tokens when the JWT secret is not configured.
+
+### Roles
+
+- **Manager**: create teams, create employee accounts, list employees, reassign employees to teams, and view team reports and risk signals.
+- **Employee**: view only their assigned team and submit their own stand-up. The API takes the employee name and team assignment from the authenticated account; it ignores identity fields supplied by the browser.
+- There is no public registration endpoint. Managers create employee accounts.
+
+Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes. API routes other than sign-in, health, and API documentation require a valid bearer token. The frontend keeps the access token in session storage and clears it on sign-out or an unauthorized response.
+
+### New authentication endpoints
+
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| POST | `/auth/login` | Public | Sign in and receive an access token |
+| GET | `/auth/me` | Signed in | Read the current account |
+| POST | `/employees` | Manager | Create an employee account |
+| GET | `/employees` | Manager | List employee accounts |
+| PATCH | `/employees/{email}/team` | Manager | Change an employee's team |
+
+After changing `.env`, restart the backend. Existing users and stand-up records are preserved; employee accounts are stored in the MongoDB `employees` collection.

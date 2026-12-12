@@ -31,6 +31,7 @@ def init_db() -> None:
     db = get_database()
     get_client().admin.command("ping")
     db.teams.create_index([("id", ASCENDING)], unique=True)
+    db.employees.create_index([("email", ASCENDING)], unique=True)
     db.standups.create_index([("id", ASCENDING)], unique=True)
     db.standups.create_index([("team_id", ASCENDING), ("created_at", DESCENDING)])
     db.standups.create_index(

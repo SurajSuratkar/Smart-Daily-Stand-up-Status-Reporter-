@@ -310,7 +310,8 @@ def get_dashboard(team_id: int, selected_date: Optional[date] = None):
 
 def send_slack_report(team_id: int, user_name: Optional[str] = None):
     """Send either one employee's latest update or the full team dashboard."""
-    today = date.today()
+    app_timezone = ZoneInfo(os.getenv("APP_TIMEZONE", "Asia/Kolkata"))
+    today = datetime.now(app_timezone).date()
     dashboard_url = (
         f"{os.getenv('APP_BASE_URL', 'http://127.0.0.1:8000').rstrip('/')}"
         f"/dashboard/today/{team_id}"
@@ -386,20 +387,29 @@ def send_slack_report(team_id: int, user_name: Optional[str] = None):
 
     webhook = os.getenv("SLACK_WEBHOOK_URL")
     if not webhook:
-        print("SLACK_WEBHOOK_URL not configured; skipping Slack post.")
-        return
+        raise RuntimeError("Slack is not configured. Add SLACK_WEBHOOK_URL to the backend .env file.")
+
     slack_response = requests.post(webhook, json={"blocks": blocks}, timeout=10)
-    if slack_response.status_code != 200:
-        print(f"Slack post failed: {slack_response.status_code} - {slack_response.text}")
-    else:
-        label = "full team report" if user_name is None else f"{user_name}'s update"
-        print(f"Slack {label} posted for team {team_id}")
+    if slack_response.status_code != 200 or slack_response.text.strip() != "ok":
+        raise RuntimeError(
+            f"Slack rejected the message (HTTP {slack_response.status_code}): "
+            f"{slack_response.text[:300]}"
+        )
+
+    label = "full team report" if user_name is None else f"{user_name}'s update"
+    print(f"Slack {label} posted for team {team_id}")
+    return True
 
 
 @app.post("/notify/slack/{team_id}")
 def notify_slack(team_id: int):
-    send_slack_report(team_id, None)
-    return {"message": "Report successfully sent to Slack if configured."}
+    try:
+        send_slack_report(team_id, None)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"Could not deliver the Slack report: {exc}") from exc
+    return {"message": "Team report delivered to Slack."}
 
 
 _scheduler = None
@@ -410,11 +420,15 @@ def start_scheduler():
     if _scheduler and _scheduler.running:
         print("Scheduler already running; skipping re-init.")
         return
-    _scheduler = BackgroundScheduler()
+    app_timezone = ZoneInfo(os.getenv("APP_TIMEZONE", "Asia/Kolkata"))
+    _scheduler = BackgroundScheduler(timezone=app_timezone)
     # Send a report for every team, rather than assuming that team ID 1 exists.
     def send_all_team_reports():
         for team in get_database().teams.find({}, {"id": 1}):
-            send_slack_report(int(team["id"]), None)
+            try:
+                send_slack_report(int(team["id"]), None)
+            except Exception as exc:
+                print(f"Scheduled Slack report failed for team {team.get('id')}: {exc}")
 
     _scheduler.add_job(send_all_team_reports, "cron", hour=10, minute=0)
     _scheduler.start()

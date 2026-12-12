@@ -26,6 +26,7 @@ function App() {
   const [form, setForm] = useState({ yesterday: "", today: "", blockers: "" });
   const [newEmployee, setNewEmployee] = useState({ name: "", email: "", password: "", team_id: "" });
   const [newTeam, setNewTeam] = useState({ name: "", lead_name: "" });
+  const [passwordForm, setPasswordForm] = useState({ current_password: "", new_password: "" });
 
   const team = useMemo(() => teams.find((item) => String(item.id) === teamId), [teams, teamId]);
   const updates = dashboard?.updates || [];
@@ -170,6 +171,19 @@ function App() {
     }
   }
 
+  async function changePassword(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const result = await api.changePassword(passwordForm);
+      setPasswordForm({ current_password: "", new_password: "" });
+      setNotice({ type: "success", text: result.message });
+      setView("workspace");
+    } catch (error) {
+      setNotice({ type: "error", text: error.message });
+    } finally { setBusy(false); }
+  }
+
   async function changeEmployeeTeam(email, value) {
     try {
       await api.assignEmployeeTeam(email, Number(value));
@@ -213,7 +227,7 @@ function App() {
       <main className="main-area">
         <header className="topbar">
           <span>{user.name} <b>/</b> {isManager ? "Manager" : "Employee"}</span>
-          <span className="topbar-actions"><span>{new Date().toLocaleDateString()}</span><button className="secondary-button" onClick={signOut}>Sign out</button></span>
+          <span className="topbar-actions"><span>{new Date().toLocaleDateString()}</span><button className="secondary-button" onClick={() => { setView("password"); setNotice(null); }}>Change password</button><button className="secondary-button" onClick={signOut}>Sign out</button></span>
         </header>
         <div className="content">
           <div className="page-heading">
@@ -224,7 +238,13 @@ function App() {
             {isManager && view === "workspace" && <button className="secondary-button" onClick={loadDashboard} disabled={loading}>↻ Refresh</button>}
           </div>
           {notice && <div className={"notice " + notice.type}>{notice.text}<button onClick={() => setNotice(null)}>×</button></div>}
-          {view === "people" && isManager ? (
+          {view === "password" ? (
+            <section className="panel password-panel"><div className="panel-title"><h2>Update your password</h2></div><form onSubmit={changePassword}>
+              <label>Current password<input type="password" autoComplete="current-password" required value={passwordForm.current_password} onChange={(e) => setPasswordForm({ ...passwordForm, current_password: e.target.value })} /></label>
+              <label>New password <em>At least 12 characters</em><input type="password" minLength="12" autoComplete="new-password" required value={passwordForm.new_password} onChange={(e) => setPasswordForm({ ...passwordForm, new_password: e.target.value })} /></label>
+              <button className="primary-button" disabled={busy}>Update password</button>
+            </form></section>
+          ) : view === "people" && isManager ? (
             <div className="manager-grid">
               <div className="employee-grid">
                 <section className="panel"><div className="panel-title"><h2>Create a team</h2></div>

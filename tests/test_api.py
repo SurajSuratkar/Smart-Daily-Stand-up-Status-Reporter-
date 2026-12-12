@@ -151,7 +151,7 @@ def test_submit_and_list_standups(client):
 
     listed = client.get("/standup")
     assert listed.status_code == 200
-    assert listed.json()[0]["user_name"] == "Suraj"
+    assert listed.json()[0]["user_name"] == "Test Employee"
 
 
 def test_today_report_returns_summary(client):

@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 import requests
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -17,6 +17,7 @@ from groq import Groq
 
 from database import get_database, init_db, next_sequence
 from models import Standup, Team
+from security import create_access_token, decode_access_token, hash_password, verify_password
 
 load_dotenv()
 GROQ_KEY = os.getenv("GROQ_API_KEY")
@@ -38,6 +39,164 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class EmployeeCreate(BaseModel):
+    name: str
+    email: str
+    password: str
+    team_id: int
+
+
+class EmployeeTeamUpdate(BaseModel):
+    team_id: int
+
+
+@app.middleware("http")
+async def authentication_middleware(request: Request, call_next):
+    """Protect application routes with short-lived signed bearer tokens."""
+    path = request.url.path
+    public_paths = {"/health", "/auth/login", "/docs", "/redoc", "/openapi.json"}
+    if request.method == "OPTIONS" or path in public_paths or path.startswith("/docs/"):
+        return await call_next(request)
+
+    authorization = request.headers.get("Authorization", "")
+    if not authorization.startswith("Bearer "):
+        return JSONResponse(status_code=401, content={"detail": "Sign in to continue."})
+    try:
+        identity = decode_access_token(authorization[7:].strip())
+    except ValueError:
+        return JSONResponse(status_code=401, content={"detail": "Your session is invalid or expired. Please sign in again."})
+
+    db = get_database()
+    user = db.employees.find_one({"email": identity.get("sub"), "active": True})
+    if not user or user.get("role") != identity.get("role"):
+        return JSONResponse(status_code=401, content={"detail": "Account is inactive or no longer valid."})
+
+    role = user.get("role")
+    if role == "employee":
+        allowed = (path == "/teams" and request.method == "GET") or (path == "/standup" and request.method == "POST") or path == "/auth/me"
+        if not allowed:
+            return JSONResponse(status_code=403, content={"detail": "Manager access is required for this action."})
+        if request.method == "POST" and path == "/standup" and user.get("team_id") is None:
+            return JSONResponse(status_code=403, content={"detail": "Ask your manager to assign you to a team before submitting a stand-up."})
+
+    request.state.current_user = user
+    return await call_next(request)
+
+
+def create_bootstrap_manager():
+    """Create the first manager only when credentials are supplied through .env."""
+    email = os.getenv("BOOTSTRAP_MANAGER_EMAIL", "").strip().lower()
+    password = os.getenv("BOOTSTRAP_MANAGER_PASSWORD", "")
+    if not email and not password:
+        print("No bootstrap manager configured. Set BOOTSTRAP_MANAGER_EMAIL and BOOTSTRAP_MANAGER_PASSWORD.")
+        return
+    if not email or not password:
+        raise RuntimeError("Set both BOOTSTRAP_MANAGER_EMAIL and BOOTSTRAP_MANAGER_PASSWORD.")
+    db = get_database()
+    if db.employees.find_one({"email": email}):
+        return
+    db.employees.insert_one({
+        "name": os.getenv("BOOTSTRAP_MANAGER_NAME", "Workspace Manager").strip(),
+        "email": email,
+        "password_hash": hash_password(password),
+        "role": "manager",
+        "team_id": None,
+        "active": True,
+        "created_at": datetime.utcnow(),
+    })
+    print(f"Bootstrap manager created: {email}")
+
+
+@app.post("/auth/login")
+def login(payload: LoginRequest):
+    email = payload.email.strip().lower()
+    user = get_database().employees.find_one({"email": email, "active": True})
+    if not user or not verify_password(payload.password, user.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    try:
+        token = create_access_token(user)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": 28800,
+        "user": {
+            "name": user["name"],
+            "email": user["email"],
+            "role": user["role"],
+            "team_id": user.get("team_id"),
+        },
+    }
+
+
+@app.get("/auth/me")
+def current_profile(request: Request):
+    user = request.state.current_user
+    return {
+        "name": user["name"],
+        "email": user["email"],
+        "role": user["role"],
+        "team_id": user.get("team_id"),
+    }
+
+
+@app.post("/employees", status_code=status.HTTP_201_CREATED)
+def create_employee(payload: EmployeeCreate):
+    db = get_database()
+    email = payload.email.strip().lower()
+    name = payload.name.strip()
+    if not name or "@" not in email:
+        raise HTTPException(status_code=400, detail="Enter a valid employee name and email.")
+    if len(payload.password) < 12:
+        raise HTTPException(status_code=400, detail="Temporary password must contain at least 12 characters.")
+    if not db.teams.find_one({"id": payload.team_id}):
+        raise HTTPException(status_code=404, detail="Team not found.")
+    if db.employees.find_one({"email": email}):
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    employee = {
+        "name": name,
+        "email": email,
+        "password_hash": hash_password(payload.password),
+        "role": "employee",
+        "team_id": payload.team_id,
+        "active": True,
+        "created_at": datetime.utcnow(),
+    }
+    db.employees.insert_one(employee.copy())
+    return {"name": name, "email": email, "role": "employee", "team_id": payload.team_id}
+
+
+@app.get("/employees")
+def list_employees():
+    return [{
+        "name": item.get("name"),
+        "email": item.get("email"),
+        "role": item.get("role"),
+        "team_id": item.get("team_id"),
+        "active": item.get("active", True),
+    } for item in get_database().employees.find({"role": "employee"}).sort("name", 1)]
+
+
+@app.patch("/employees/{email}/team")
+def assign_employee_team(email: str, payload: EmployeeTeamUpdate):
+    db = get_database()
+    if not db.teams.find_one({"id": payload.team_id}):
+        raise HTTPException(status_code=404, detail="Team not found.")
+    result = db.employees.update_one(
+        {"email": email.strip().lower(), "role": "employee"},
+        {"$set": {"team_id": payload.team_id}},
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Employee not found.")
+    return {"message": "Employee team updated.", "team_id": payload.team_id}
 
 
 def document_to_dict(document: dict) -> dict:
@@ -202,6 +361,7 @@ def detect_risks(team_id: int, days_missing: int = 2, selected_day: Optional[dat
 def on_startup():
     print("Initializing MongoDB...")
     init_db()
+    create_bootstrap_manager()
     start_scheduler()
 
 
@@ -219,12 +379,18 @@ def create_team(team: Team):
 
 
 @app.get("/teams")
-def get_teams():
+def get_teams(request: Request):
+    user = request.state.current_user
+    if user.get("role") == "employee":
+        team = get_database().teams.find_one({"id": user.get("team_id")})
+        return [document_to_dict(team)] if team else []
     return [document_to_dict(doc) for doc in get_database().teams.find().sort("id", 1)]
 
 
 @app.post("/standup", status_code=status.HTTP_201_CREATED)
-def submit_standup(standup: Standup):
+def submit_standup(standup: Standup, request: Request):
+    user = request.state.current_user
+    standup = standup.model_copy(update={"team_id": user["team_id"], "user_name": user["name"]})
     db = get_database()
     if not db.teams.find_one({"id": standup.team_id}):
         raise HTTPException(status_code=404, detail="Team not found")

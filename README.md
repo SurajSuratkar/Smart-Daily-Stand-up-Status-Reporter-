@@ -124,7 +124,7 @@ If you no longer need SQLite after verifying the MongoDB data, archive the datab
 - Never commit `.env` or real API keys.
 - Use a dedicated MongoDB database user with only the required database permissions.
 - Restrict MongoDB Atlas Network Access to trusted application IP addresses where practical.
-- The current app does not yet implement employee/manager authentication or a complete employee roster. Missing-update detection can only reason about people who have previously submitted a stand-up.
+- Employee and manager sign-in and role-based API access are implemented. The manager creates employee accounts and assigns teams. Missing-update detection currently reasons about people who have previously submitted a stand-up; roster-based missing-update detection can be expanded separately.
 - Deployments should set `APP_BASE_URL` to the publicly reachable HTTPS API URL. The scheduler should run in only one application instance to avoid duplicate Slack reports.
 
 

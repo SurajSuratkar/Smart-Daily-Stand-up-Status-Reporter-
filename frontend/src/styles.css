@@ -15,3 +15,5 @@
 .summary-space{height:5px}
 .summary strong{font-weight:700;color:#34384d}
 @media(max-width:720px){.history-toolbar{align-items:stretch;gap:12px}.history-toolbar label,.history-toolbar input,.history-toolbar select{width:100%;min-width:0}.history-hint{margin-left:0;padding-bottom:0}}
+
+.notice.warning{background:#fff7e8;border:1px solid #f2d59c;color:#8b5a16}

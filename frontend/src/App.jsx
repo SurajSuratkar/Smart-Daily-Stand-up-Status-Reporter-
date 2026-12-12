@@ -37,7 +37,7 @@ function App() {
     try {
       const rows = await api.getTeams();
       setTeams(rows);
-      setTeamId((current) => current || (profile.team_id ? String(profile.team_id) : rows[0] ? String(rows[0].id) : ""));
+      setTeamId(profile.team_id != null ? String(profile.team_id) : (rows[0] ? String(rows[0].id) : ""));
       if (profile.role === "manager") setEmployees(await api.getEmployees());
       setHealth("Connected");
     } catch (error) {

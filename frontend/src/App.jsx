@@ -76,14 +76,19 @@ function App() {
     setBusy(true);
     setNotice(null);
     try {
-      await api.submitStandup({
+      const result = await api.submitStandup({
         team_id: Number(teamId),
         user_name: form.user_name.trim(),
         yesterday: form.yesterday.trim(),
         today: form.today.trim(),
         blockers: form.blockers.trim() || "None",
       });
-      setNotice({ type: "success", text: "Your stand-up update was submitted successfully." });
+      setNotice({
+        type: result.slack_notification === "sent" ? "success" : "warning",
+        text: result.slack_notification === "sent"
+          ? "Your stand-up was saved and the Slack notification was delivered."
+          : "Your stand-up was saved, but Slack notification was not delivered. Check SLACK_WEBHOOK_URL and the backend terminal.",
+      });
       setForm((current) => ({ ...current, yesterday: "", today: "", blockers: "" }));
     } catch (error) {
       setNotice({ type: "error", text: error.message });

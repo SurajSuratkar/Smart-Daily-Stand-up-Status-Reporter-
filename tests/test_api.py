@@ -51,11 +51,19 @@ class FakeCollection:
     def aggregate(self, pipeline):
         return []
 
+    def update_one(self, query, update):
+        for doc in self.documents:
+            if all(doc.get(key) == value for key, value in query.items()):
+                doc.update(update.get("$set", {}))
+                return type("UpdateResult", (), {"matched_count": 1})()
+        return type("UpdateResult", (), {"matched_count": 0})()
+
 
 class FakeDatabase:
     def __init__(self):
         self.teams = FakeCollection()
         self.standups = FakeCollection()
+        self.employees = FakeCollection()
 
     def command(self, name):
         assert name == "ping"
@@ -65,6 +73,9 @@ class FakeDatabase:
 @pytest.fixture
 def client(monkeypatch):
     database = FakeDatabase()
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-that-is-long-enough-for-jwt-signing")
+    manager = {"name": "Test Manager", "email": "manager@test.local", "role": "manager", "team_id": 1, "active": True}
+    database.employees.documents.append(manager)
     monkeypatch.setattr(main, "get_database", lambda: database)
     monkeypatch.setattr(main, "next_sequence", lambda name: 1 if name == "team_id" else 1)
     monkeypatch.setattr(main, "init_db", lambda: None)
@@ -72,6 +83,8 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "send_slack_report", lambda **kwargs: None)
     monkeypatch.setattr(main, "summarize_standups", lambda items: f"Summary for {len(items)} update(s)")
     with TestClient(main.app) as test_client:
+        from security import create_access_token
+        test_client.headers.update({"Authorization": "Bearer " + create_access_token(manager)})
         yield test_client
 
 

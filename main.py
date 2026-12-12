@@ -235,12 +235,18 @@ def submit_standup(standup: Standup):
     # that the response contains only JSON-serializable application fields.
     db.standups.insert_one(payload.copy())
 
+    slack_notification = "sent"
     try:
         send_slack_report(team_id=standup.team_id, user_name=standup.user_name)
     except Exception as exc:
+        slack_notification = "failed"
         print(f"Slack auto-update failed for {standup.user_name}: {exc}")
 
-    return {"message": "Stand-up submitted successfully", "standup": payload}
+    return {
+        "message": "Stand-up submitted successfully",
+        "standup": payload,
+        "slack_notification": slack_notification,
+    }
 
 
 @app.get("/standup")
@@ -445,7 +451,8 @@ async def health():
     return {
         "status": "ok" if database_status == "connected" else "degraded",
         "database": database_status,
-        "date": date.today().isoformat(),
+        "slack": "configured" if os.getenv("SLACK_WEBHOOK_URL") else "not_configured",
+        "date": datetime.now(ZoneInfo(os.getenv("APP_TIMEZONE", "Asia/Kolkata"))).date().isoformat(),
     }
 
 

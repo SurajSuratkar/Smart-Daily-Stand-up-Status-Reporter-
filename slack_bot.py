@@ -134,11 +134,14 @@ def build_slack_app() -> App:
             metadata = json.loads(view.get("private_metadata") or "{}")
             channel_id = metadata.get("channel_id")
             if channel_id:
-                client.chat_postEphemeral(
-                    channel=channel_id,
-                    user=body["user"]["id"],
-                    text="Your daily stand-up was saved successfully. Thank you!",
-                )
+                try:
+                    client.chat_postEphemeral(
+                        channel=channel_id,
+                        user=body["user"]["id"],
+                        text="Your daily stand-up was saved successfully. Thank you!",
+                    )
+                except Exception:
+                    logger.exception("Stand-up was saved, but Slack confirmation could not be sent")
             try:
                 # Reuse the existing webhook notification, if configured.
                 from main import send_slack_report

@@ -528,18 +528,20 @@ def send_slack_report(team_id: int, user_name: Optional[str] = None):
     updates = list({item["user"]: item for item in updates}.values())
 
     if user_name:
-        updates = [item for item in updates if item["user"].lower() == user_name.lower()]
-        if not updates:
+        # For an individual Slack notification, summarize only that employee's
+        # stand-up with Groq (or the existing fallback), rather than echoing
+        # the submitted text verbatim under a misleading "Summary" heading.
+        individual_items = [
+            item for item in today_items
+            if item.user_name.lower() == user_name.lower()
+        ]
+        if not individual_items:
             raise RuntimeError(
                 f"No stand-up update for {user_name} was found in today's team report; "
                 "the record may have a different team or local date."
             )
-        item = updates[0]
-        summary = (
-            f"🧍 *{item['user']}*'s latest stand-up:\n"
-            f"- Yesterday: {item['yesterday']}\n- Today: {item['today']}\n"
-            f"- Blockers: {item['blockers'] or 'None'}"
-        )
+        updates = [item for item in updates if item["user"].lower() == user_name.lower()]
+        summary = summarize_standups(individual_items)
 
     if user_name:
         risk_text = "_(No team risk summary for individual updates)_"

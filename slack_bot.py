@@ -181,7 +181,12 @@ def start_slack_bot() -> None:
             try:
                 bot = build_slack_app()
                 print("Starting Slack Socket Mode bot...")
-                SocketModeHandler(bot, app_token).start()
+                # start() installs process signal handlers and must run on the main thread.
+                # connect() is thread-safe for this daemon-thread startup and keeps the
+                # Socket Mode client running through its own websocket worker threads.
+                handler = SocketModeHandler(bot, app_token)
+                handler.connect()
+                print("Slack Socket Mode connected and listening for commands.")
             except Exception:
                 logger.exception("Slack Socket Mode bot stopped unexpectedly")
 

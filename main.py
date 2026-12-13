@@ -273,7 +273,7 @@ Reports:
     if client:
         try:
             response = client.chat.completions.create(
-                model="llama-3.1-8b-instant",
+                model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
                 messages=[
                     {"role": "system", "content": "You are a helpful stand-up summary assistant."},
                     {"role": "user", "content": prompt},
@@ -574,20 +574,28 @@ def send_slack_report(team_id: int, user_name: Optional[str] = None):
         if user_name is None
         else f"🧍 Stand-up Update — {user_name}"
     )
+    # Slack Block Kit section text is limited to 3,000 characters.
+    # Cap long AI summaries and update lists to prevent invalid_blocks responses.
+    def slack_section_text(value: str, limit: int = 2900) -> str:
+        value = str(value or "")
+        if len(value) <= limit:
+            return value
+        return value[: limit - 45].rstrip() + "\\n…(truncated; view full report in dashboard)"
+
     blocks = [
-        {"type": "header", "text": {"type": "plain_text", "text": title}},
+        {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
         {"type": "section", "text": {"type": "mrkdwn", "text": f"*Team ID:* {team_id}"}},
         {"type": "divider"},
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*🧠 Summary:*\n{summary}"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": slack_section_text(f"*🧠 Summary:*\\n{summary}")}},
     ]
     if user_name is None:
         blocks.extend([
             {"type": "divider"},
-            {"type": "section", "text": {"type": "mrkdwn", "text": f"*⚠️ Risks:*\n{risk_text}"}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": slack_section_text(f"*⚠️ Risks:*\\n{risk_text}")}},
         ])
     blocks.extend([
         {"type": "divider"},
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*🧾 Updates:*\n{updates_text}"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": slack_section_text(f"*🧾 Updates:*\\n{updates_text}")}},
         {"type": "context", "elements": [{
             "type": "mrkdwn",
             "text": "_Generated automatically by Smart Daily Stand-up Reporter 🤖_",

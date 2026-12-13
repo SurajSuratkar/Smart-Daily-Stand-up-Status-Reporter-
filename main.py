@@ -281,8 +281,15 @@ Reports:
                 temperature=0.7,
             )
             return response.choices[0].message.content.strip()
-        except Exception:
-            print("AI summarization failed; using the rule-based summary.")
+        except Exception as exc:
+            # Keep the fallback, but log the real provider error so configuration,
+            # authentication, model and rate-limit problems can be diagnosed.
+            print(
+                "AI summarization failed "
+                f"({type(exc).__name__}: {exc}); using the rule-based summary."
+            )
+    else:
+        print("AI summarization unavailable: GROQ_API_KEY is missing or empty.")
 
     summaries = []
     for item in standups:

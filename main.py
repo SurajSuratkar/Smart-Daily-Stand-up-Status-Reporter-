@@ -387,6 +387,8 @@ def on_startup():
     init_db()
     create_bootstrap_manager()
     start_scheduler()
+    from slack_bot import start_slack_bot
+    start_slack_bot()
 
 
 @app.post("/teams", status_code=status.HTTP_201_CREATED)
